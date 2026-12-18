@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#141619">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="description" content="Приватний сейф для фото й відео із шифруванням на пристрої.">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Сейф">
+  <title>Сейф</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <main id="auth" class="screen auth" hidden>
+    <form id="auth-form" class="auth-card" novalidate>
+      <div class="auth-mark" aria-hidden="true">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+      </div>
+      <h1 id="auth-title">Сейф</h1>
+      <p id="auth-hint" class="muted"></p>
+      <label class="field">
+        <span>Пароль</span>
+        <input id="pw" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" required>
+      </label>
+      <label class="field" id="pw2-field" hidden>
+        <span>Повторіть пароль</span>
+        <input id="pw2" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false">
+      </label>
+      <p id="auth-error" class="error" role="alert"></p>
+      <button class="btn btn-primary" type="submit" id="auth-submit">
+        <span class="spinner" aria-hidden="true"></span>
+        <span class="label">Відкрити</span>
+      </button>
+    </form>
+  </main>
+
+  <main id="vault" class="screen vault" hidden>
+    <header class="bar">
+      <div>
+        <h1>Сейф</h1>
+        <p id="stats" class="muted small"></p>
+      </div>
+      <button id="lock-btn" class="icon-btn" type="button" aria-label="Заблокувати">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+      </button>
+    </header>
+
+    <p id="empty" class="empty" hidden>Тут поки порожньо. Додайте перші фото чи відео: вони зашифруються і залишаться тільки на цьому пристрої.</p>
+    <ul id="grid" class="grid"></ul>
+
+    <div id="progress" class="progress" hidden>
+      <p id="progress-text" class="small"></p>
+      <div class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
+    </div>
+
+    <label class="btn btn-primary fab" id="add-btn">
+      <input id="file-input" class="visually-hidden" type="file" accept="image/*,video/*" multiple>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      Додати
+    </label>
+  </main>
+
+  <dialog id="player" class="player" aria-labelledby="player-title">
+    <div class="player-bar">
+      <p id="player-title" class="player-title"></p>
+      <button id="player-close" class="icon-btn" type="button" aria-label="Закрити">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="player-stage">
+      <video id="video" controls playsinline hidden></video>
+      <img id="photo" alt="" hidden>
+      <p id="player-status" class="player-status"></p>
+    </div>
+  </dialog>
+
+  <dialog id="confirm" class="confirm" aria-labelledby="confirm-text">
+    <form method="dialog">
+      <p id="confirm-text"></p>
+      <p class="muted small">Відновити файл буде неможливо.</p>
+      <div class="row">
+        <button class="btn" value="cancel">Скасувати</button>
+        <button class="btn btn-danger" value="ok">Видалити</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
