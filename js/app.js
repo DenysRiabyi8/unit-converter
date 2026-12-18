@@ -6,6 +6,7 @@ const CHUNK_SIZE = 4 * 1024 * 1024;
 const CHECK_TEXT = 'vault-ok';
 const MIN_PASSWORD = 6;
 const AUTO_LOCK_MS = 60_000;
+const APP_VERSION = 7;
 
 const $ = (id) => document.getElementById(id);
 const te = new TextEncoder();
@@ -222,6 +223,7 @@ function lock() {
   state.key = null;
   state.items = [];
   closePlayer();
+  forgetStreams();
   if (ui.confirm.open) ui.confirm.close('cancel');
   releaseThumbs();
   ui.grid.replaceChildren();
@@ -328,6 +330,7 @@ function render() {
   ui.stats.textContent = n
     ? `${n} ${plural(n, 'файл', 'файли', 'файлів')} · ${formatBytes(total)}`
     : 'Зашифровано на цьому пристрої';
+  ui.stats.textContent += ` · v${APP_VERSION}`;
   ui.empty.hidden = items.length > 0;
 
   const nodes = items.map((item) => {
@@ -472,6 +475,35 @@ function readInfo(file, type) {
   return Promise.resolve({ thumb: null, duration: 0 });
 }
 
+// Keeps the screen on during long saves: iOS pauses pages when the screen locks.
+async function requestWakeLock() {
+  try {
+    return await navigator.wakeLock?.request('screen');
+  } catch {
+    return null;
+  }
+}
+
+// A write can fail transiently (e.g. the app was briefly in the background).
+async function withRetry(task, attempts = 3) {
+  for (let n = 1; ; n += 1) {
+    try {
+      return await task();
+    } catch (err) {
+      if (n >= attempts || err?.name === 'QuotaExceededError') throw err;
+      await sleep(800 * n);
+    }
+  }
+}
+
+function uploadErrorText(err, name) {
+  if (err?.name === 'QuotaExceededError') return 'Недостатньо місця на пристрої.';
+  if (err?.name === 'NotReadableError' || err?.name === 'NotFoundError') {
+    return `«${name}» не вдалося прочитати. Якщо файл в iCloud, дочекайтеся, поки він завантажиться на телефон, і спробуйте ще раз.`;
+  }
+  return `Не вдалося зберегти «${name}». Причина: ${err?.name || 'невідома'}${err?.message ? ` (${err.message})` : ''}.`;
+}
+
 async function upload(files) {
   if (!files.length) return;
   const key = state.key;
@@ -480,6 +512,7 @@ async function upload(files) {
     return;
   }
   setBusy(true);
+  const wakeLock = await requestWakeLock();
   let saved = 0;
   let skippedEmpty = 0;
 
@@ -498,10 +531,12 @@ async function upload(files) {
       const { thumb, duration } = await readInfo(file, type);
 
       for (let i = 0; i < chunks; i += 1) {
-        const buffer = await file.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE).arrayBuffer();
-        await db.putChunk(id, i, await encrypt(key, buffer));
+        await withRetry(async () => {
+          const buffer = await file.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE).arrayBuffer();
+          await db.putChunk(id, i, await encrypt(key, buffer));
+        });
         const done = (i + 1) / chunks;
-        setProgress(`${label}Шифрую «${file.name}» · ${Math.round(done * 100)}%`, done);
+        setProgress(`${label}Зберігаю «${file.name}» · ${Math.round(done * 100)}% · не закривайте застосунок`, done);
       }
 
       const info = {
@@ -520,12 +555,11 @@ async function upload(files) {
       saved += 1;
     } catch (err) {
       await db.deleteVideo(id).catch(() => {});
-      toast(err?.name === 'QuotaExceededError'
-        ? 'Недостатньо місця на пристрої.'
-        : `Не вдалося зберегти «${file.name}».`, 5000);
+      toast(uploadErrorText(err, file.name), 10_000);
     }
   }
 
+  wakeLock?.release().catch(() => {});
   ui.inputs.forEach((input) => { input.value = ''; });
   ui.progress.hidden = true;
   setBusy(false);
@@ -539,10 +573,52 @@ async function upload(files) {
 
 /* ---------- player ---------- */
 
+// Decrypts a whole file. Each chunk becomes its own Blob, so raw buffers are freed right away.
+async function decryptToBlob(item, key, isCancelled, onProgress) {
+  const parts = [];
+  for (let i = 0; i < item.chunks; i += 1) {
+    const record = await db.getChunk(item.id, i);
+    if (!record) throw new Error('Missing chunk');
+    parts.push(new Blob([await decrypt(key, record)]));
+    if (isCancelled()) return null;
+    onProgress?.((i + 1) / item.chunks);
+  }
+  return new Blob(parts, { type: item.type });
+}
+
+/* Streaming via the service worker: only the part being played is decrypted. */
+
+function swController() {
+  return navigator.serviceWorker?.controller ?? null;
+}
+
+function registerStream(item, key) {
+  const sw = swController();
+  if (!sw) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const timer = setTimeout(() => resolve(false), 3000);
+    channel.port1.onmessage = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    sw.postMessage({ type: 'stream', id: item.id, key, size: item.size, mime: item.type }, [channel.port2]);
+  });
+}
+
+function forgetStreams(id) {
+  swController()?.postMessage({ type: 'forget', id });
+}
+
+const streamUrl = (id) => `__stream/${id}?t=${Date.now()}`;
+
 async function play(item) {
   const key = state.key;
   if (!key) return;
   const token = ++state.playToken;
+  const cancelled = () => token !== state.playToken;
+  state.playerItem = item;
+  state.streamRetries = 0;
   ui.playerTitle.textContent = item.name;
   ui.playerStatus.textContent = 'Розшифровую…';
   ui.video.hidden = true;
@@ -552,35 +628,73 @@ async function play(item) {
   ui.player.showModal();
 
   try {
-    const parts = [];
-    for (let i = 0; i < item.chunks; i += 1) {
-      const record = await db.getChunk(item.id, i);
-      if (!record) throw new Error('Missing chunk');
-      // Wrap each chunk in its own Blob so the raw buffer can be freed right away.
-      parts.push(new Blob([await decrypt(key, record)]));
-      if (token !== state.playToken) return;
-      if (item.chunks > 2) ui.playerStatus.textContent = `Розшифровую… ${Math.round(((i + 1) / item.chunks) * 100)}%`;
-    }
-    state.playerBlob = new Blob(parts, { type: item.type });
-    state.playerItem = item;
-    state.playerUrl = URL.createObjectURL(state.playerBlob);
-    ui.playerStatus.textContent = '';
-    ui.playerSave.disabled = false;
-    if (isImage(item.type)) {
-      ui.photo.onerror = () => showFileView(item, true);
-      ui.photo.src = state.playerUrl;
-      ui.photo.hidden = false;
-    } else if (isVideo(item.type)) {
-      ui.video.onerror = () => showFileView(item, true);
-      ui.video.src = state.playerUrl;
+    if (isVideo(item.type) && await registerStream(item, key)) {
+      if (cancelled()) return;
+      ui.playerStatus.textContent = '';
+      ui.playerSave.disabled = false;
+      ui.video.onerror = () => onStreamError(item, key, token);
+      ui.video.src = streamUrl(item.id);
       ui.video.hidden = false;
       ui.video.play().catch(() => {});
-    } else {
-      showFileView(item, false);
+      return;
     }
+    await playFromBlob(item, key, token);
   } catch {
-    if (token === state.playToken) ui.playerStatus.textContent = 'Не вдалося відкрити файл.';
+    if (!cancelled()) ui.playerStatus.textContent = 'Не вдалося відкрити файл.';
   }
+}
+
+async function playFromBlob(item, key, token) {
+  const cancelled = () => token !== state.playToken;
+  const blob = await decryptToBlob(item, key, cancelled, (p) => {
+    if (item.chunks > 2) ui.playerStatus.textContent = `Розшифровую… ${Math.round(p * 100)}%`;
+  });
+  if (!blob || cancelled()) return;
+  state.playerBlob = blob;
+  state.playerUrl = URL.createObjectURL(blob);
+  ui.playerStatus.textContent = '';
+  ui.playerSave.disabled = false;
+  if (isImage(item.type)) {
+    ui.photo.onerror = () => showFileView(item, true);
+    ui.photo.src = state.playerUrl;
+    ui.photo.hidden = false;
+  } else if (isVideo(item.type)) {
+    ui.video.onerror = () => showFileView(item, true);
+    ui.video.src = state.playerUrl;
+    ui.video.hidden = false;
+    ui.video.play().catch(() => {});
+  } else {
+    showFileView(item, false);
+  }
+}
+
+// The service worker may be restarted by the system while a video is paused:
+// hand it the stream again and continue from the same moment.
+async function onStreamError(item, key, token) {
+  if (token !== state.playToken || !state.key) return;
+  const at = ui.video.currentTime || 0;
+  if (state.streamRetries < 3) {
+    state.streamRetries += 1;
+    if (await registerStream(item, key) && token === state.playToken) {
+      ui.video.addEventListener('loadedmetadata', () => {
+        if (at) ui.video.currentTime = at;
+      }, { once: true });
+      ui.video.src = streamUrl(item.id);
+      ui.video.play().catch(() => {});
+      return;
+    }
+  }
+  if (!at && token === state.playToken) {
+    // Streaming is not available here: fall back to decrypting the whole file.
+    ui.video.onerror = null;
+    try {
+      await playFromBlob(item, key, token);
+    } catch {
+      showFileView(item, true);
+    }
+    return;
+  }
+  showFileView(item, true);
 }
 
 function showFileView(item, failed) {
@@ -596,12 +710,17 @@ function showFileView(item, failed) {
 // Share sheet lets iOS save photos/videos straight to the gallery; otherwise download.
 // Called synchronously from a click so the browser keeps the user gesture.
 function saveCurrent() {
-  const { playerBlob: blob, playerItem: item, playerUrl: url } = state;
-  if (!blob || !item) return;
+  const { playerBlob: blob, playerItem: item } = state;
+  if (!item) return;
+  if (!blob) {
+    prepareSave(item);
+    return;
+  }
   const file = new File([blob], item.name, { type: item.type });
   const download = () => {
+    state.playerUrl ??= URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = url;
+    a.href = state.playerUrl;
     a.download = item.name;
     document.body.append(a);
     a.click();
@@ -616,7 +735,31 @@ function saveCurrent() {
   }
 }
 
+// A streamed video has no file in memory yet. Build it on the first tap; the share
+// sheet needs a fresh tap, so the second tap saves.
+async function prepareSave(item) {
+  const key = state.key;
+  const token = state.playToken;
+  if (!key || state.preparing) return;
+  state.preparing = true;
+  ui.playerSave.disabled = true;
+  toast('Готую файл до збереження…', 60_000);
+  try {
+    const blob = await decryptToBlob(item, key, () => token !== state.playToken);
+    if (!blob || token !== state.playToken) return;
+    state.playerBlob = blob;
+    toast('Готово. Натисніть «Зберегти» ще раз.', 6000);
+  } catch {
+    toast('Не вдалося підготувати файл.', 5000);
+  } finally {
+    state.preparing = false;
+    if (token === state.playToken) ui.playerSave.disabled = false;
+  }
+}
+
 function closePlayer() {
+  if (state.playerItem) forgetStreams(state.playerItem.id);
+  if (state.preparing) ui.toast.classList.remove('show');
   state.playToken += 1;
   ui.video.pause();
   ui.video.onerror = null;
