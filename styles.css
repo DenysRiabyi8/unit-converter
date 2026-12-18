@@ -118,9 +118,9 @@ h1 { font-size: 1.75rem; line-height: 1.15; letter-spacing: -.02em; font-weight:
   position: absolute; right: 8px; bottom: 8px; padding: 2px 7px; border-radius: 6px;
   background: rgba(10, 11, 13, .75); color: var(--text); font-size: .75rem; font-variant-numeric: tabular-nums;
 }
-.card-body { padding: 10px 52px 12px 12px; }
+.card-body { padding: 10px 12px 12px; }
 .card-name { font-size: .9rem; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.card-meta { font-size: .8rem; color: var(--muted); }
+.card-meta { font-size: .8rem; color: var(--muted); padding-right: 40px; min-height: 2.2em; display: flex; align-items: center; }
 .card-del {
   position: absolute; right: 2px; bottom: 2px; width: 48px; height: 48px;
   border: 0; background: none; color: var(--muted); border-radius: 12px;
@@ -128,12 +128,20 @@ h1 { font-size: 1.75rem; line-height: 1.15; letter-spacing: -.02em; font-weight:
 }
 .card-del:hover { color: var(--danger); }
 
-.fab {
-  position: fixed; left: 50%; bottom: max(20px, env(safe-area-inset-bottom));
-  transform: translateX(-50%); min-width: 210px; box-shadow: var(--shadow); z-index: 2;
+.actions {
+  position: fixed; z-index: 2; left: 0; right: 0; bottom: max(20px, env(safe-area-inset-bottom));
+  display: flex; justify-content: center; gap: 10px;
+  padding: 0 max(16px, env(safe-area-inset-left));
 }
-.fab:active { transform: translateX(-50%) scale(.98); }
-.fab:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
+.actions .btn { flex: 1 1 0; max-width: 220px; padding: 0 14px; box-shadow: var(--shadow); white-space: nowrap; }
+.actions .btn:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
+.actions.is-disabled .btn { opacity: .55; pointer-events: none; }
+
+.file-view {
+  position: absolute; inset: 0; display: grid; place-content: center; justify-items: center;
+  gap: 14px; padding: 24px; text-align: center; color: var(--muted);
+}
+.file-view p { color: var(--text); max-width: 32ch; overflow-wrap: anywhere; }
 
 .progress {
   position: fixed; z-index: 2; left: 16px; right: 16px; max-width: 420px; margin: 0 auto;

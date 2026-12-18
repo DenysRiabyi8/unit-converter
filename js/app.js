@@ -22,6 +22,9 @@ const state = {
   thumbUrls: [],
   playerUrl: null,
   playToken: 0,
+  playerBlob: null,
+  playerItem: null,
+  picking: false,
 };
 
 const ui = {
@@ -29,7 +32,9 @@ const ui = {
   pw: $('pw'), pw2: $('pw2'), pw2Field: $('pw2-field'), authError: $('auth-error'), authSubmit: $('auth-submit'),
   vault: $('vault'), stats: $('stats'), lockBtn: $('lock-btn'), empty: $('empty'), grid: $('grid'),
   progress: $('progress'), progressText: $('progress-text'), progressFill: $('progress-fill'),
-  addBtn: $('add-btn'), fileInput: $('file-input'),
+  actions: $('actions'), inputs: [$('media-input'), $('any-input')],
+  playerSave: $('player-save'), fileView: $('file-view'), fileViewText: $('file-view-text'),
+  fileViewSave: $('file-view-save'),
   player: $('player'), playerTitle: $('player-title'), playerClose: $('player-close'),
   video: $('video'), photo: $('photo'), playerStatus: $('player-status'),
   confirm: $('confirm'), confirmText: $('confirm-text'), toast: $('toast'),
@@ -55,7 +60,7 @@ function formatDuration(sec) {
 }
 
 function formatDate(ts) {
-  return new Date(ts).toLocaleDateString('uk-UA', { day: 'numeric', month: 'short', year: 'numeric' });
+  return new Date(ts).toLocaleDateString('uk-UA', { day: '2-digit', month: '2-digit', year: '2-digit' });
 }
 
 function plural(n, one, few, many) {
@@ -67,6 +72,23 @@ function plural(n, one, few, many) {
 }
 
 const isImage = (type) => type.startsWith('image/');
+const isVideo = (type) => type.startsWith('video/');
+
+const EXT_TYPES = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp',
+  heic: 'image/heic', heif: 'image/heif', avif: 'image/avif',
+  mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', '3gp': 'video/3gpp',
+  pdf: 'application/pdf', txt: 'text/plain', zip: 'application/zip',
+};
+
+function extOf(name) {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+}
+
+function typeOf(file) {
+  return file.type || EXT_TYPES[extOf(file.name)] || 'application/octet-stream';
+}
 
 let toastTimer;
 function toast(message, ms = 3500) {
@@ -96,6 +118,7 @@ function svgIcon(path, size = 20) {
 
 const ICON_PLAY = 'M8 5.5v13l11-6.5z';
 const ICON_IMAGE = 'M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15.5 9.5h.01';
+const ICON_FILE = 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5';
 const ICON_TRASH = 'M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3';
 
 /* ---------- auth ---------- */
@@ -210,6 +233,20 @@ function releaseThumbs() {
   state.thumbUrls = [];
 }
 
+function sniffType(head) {
+  const ascii = td.decode(head);
+  if (ascii.slice(4, 8) === 'ftyp') {
+    const brand = ascii.slice(8, 12);
+    if (brand === 'qt  ') return 'video/quicktime';
+    if (/^(heic|heix|mif1|msf1)$/.test(brand)) return 'image/heic';
+    return 'video/mp4';
+  }
+  if (head[0] === 0xff && head[1] === 0xd8) return 'image/jpeg';
+  if (ascii.startsWith('\u0089PNG') || (head[0] === 0x89 && ascii.slice(1, 4) === 'PNG')) return 'image/png';
+  if (ascii.startsWith('%PDF')) return 'application/pdf';
+  return 'application/octet-stream';
+}
+
 // An upload interrupted by a crash leaves chunks without a meta record.
 // Rebuild a list entry for them so whatever was saved can still be opened.
 async function recoverOrphans(key, records) {
@@ -228,17 +265,14 @@ async function recoverOrphans(key, records) {
     if (!chunks) continue;
     try {
       let size = 0;
-      let type = 'video/mp4';
+      let type = 'application/octet-stream';
       for (let i = 0; i < chunks; i += 1) {
         const record = await db.getChunk(id, i);
-        if (i === 0) {
-          const head = new Uint8Array(await decrypt(key, record)).subarray(4, 12);
-          if (td.decode(head) === 'ftypqt  ') type = 'video/quicktime';
-        }
+        if (i === 0) type = sniffType(new Uint8Array(await decrypt(key, record)).subarray(0, 12));
         size += record.ct.byteLength - 16;
       }
       const info = {
-        name: 'Відновлене відео',
+        name: isVideo(type) ? 'Відновлене відео' : isImage(type) ? 'Відновлене фото' : 'Відновлений файл',
         type,
         size,
         duration: 0,
@@ -261,7 +295,7 @@ async function loadItems() {
   let records = await db.listMeta();
   if (!state.busy && await recoverOrphans(key, records)) {
     records = await db.listMeta();
-    toast('Знайдено недозаписане відео. Воно може відтворитися лише частково або не відтворитися.', 7000);
+    toast('Знайдено недозаписаний файл. Він може відкритися лише частково або не відкритися.', 7000);
   }
   const items = [];
   for (const record of records) {
@@ -317,13 +351,15 @@ function render() {
       img.decoding = 'async';
       thumb.append(img);
     } else {
-      thumb.append(svgIcon(isImage(item.type) ? ICON_IMAGE : ICON_PLAY, 28));
+      const icon = isImage(item.type) ? ICON_IMAGE : isVideo(item.type) ? ICON_PLAY : ICON_FILE;
+      thumb.append(svgIcon(icon, 28));
     }
-    const duration = formatDuration(item.duration);
-    if (duration) {
+    const isMedia = isImage(item.type) || isVideo(item.type);
+    const badgeText = isMedia ? formatDuration(item.duration) : extOf(item.name).toUpperCase().slice(0, 5);
+    if (badgeText) {
       const badge = document.createElement('span');
       badge.className = 'badge';
-      badge.textContent = duration;
+      badge.textContent = badgeText;
       thumb.append(badge);
     }
 
@@ -425,31 +461,41 @@ function setProgress(text, fraction) {
 
 function setBusy(busy) {
   state.busy = busy;
-  ui.fileInput.disabled = busy;
-  ui.addBtn.classList.toggle('is-disabled', busy);
+  ui.inputs.forEach((input) => { input.disabled = busy; });
+  ui.actions.classList.toggle('is-disabled', busy);
   ui.lockBtn.disabled = busy;
 }
 
+function readInfo(file, type) {
+  if (isImage(type)) return readImageInfo(file);
+  if (isVideo(type)) return readVideoInfo(file);
+  return Promise.resolve({ thumb: null, duration: 0 });
+}
+
 async function upload(files) {
+  if (!files.length) return;
   const key = state.key;
-  if (!key || !files.length) return;
+  if (!key) {
+    toast('Сесія завершилась. Увійдіть і додайте файли ще раз.', 5000);
+    return;
+  }
   setBusy(true);
   let saved = 0;
+  let skippedEmpty = 0;
 
   for (const [index, file] of files.entries()) {
     const label = files.length > 1 ? `${index + 1} з ${files.length}: ` : '';
-    const type = file.type || 'video/mp4';
-    if (!isImage(type) && !type.startsWith('video/')) {
-      toast(`«${file.name}» не фото і не відео, пропущено.`);
+    const type = typeOf(file);
+    if (!file.size) {
+      skippedEmpty += 1;
       continue;
     }
-    if (!file.size) continue;
 
     const id = crypto.randomUUID();
     const chunks = Math.ceil(file.size / CHUNK_SIZE);
     try {
       setProgress(`${label}Готую «${file.name}»…`, 0);
-      const { thumb, duration } = isImage(type) ? await readImageInfo(file) : await readVideoInfo(file);
+      const { thumb, duration } = await readInfo(file, type);
 
       for (let i = 0; i < chunks; i += 1) {
         const buffer = await file.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE).arrayBuffer();
@@ -480,11 +526,15 @@ async function upload(files) {
     }
   }
 
-  ui.fileInput.value = '';
+  ui.inputs.forEach((input) => { input.value = ''; });
   ui.progress.hidden = true;
   setBusy(false);
   if (state.key === key) await loadItems();
-  if (saved) toast('Збережено. Видаліть оригінал із галереї, якщо він там залишився.', 5000);
+  if (saved) {
+    toast(`Збережено: ${saved} ${plural(saved, 'файл', 'файли', 'файлів')}. Перевірте, що все відкривається, перш ніж видаляти оригінали.`, 6000);
+  } else if (skippedEmpty) {
+    toast('Файл порожній або ще не завантажився з iCloud. Спробуйте ще раз.', 6000);
+  }
 }
 
 /* ---------- player ---------- */
@@ -497,6 +547,8 @@ async function play(item) {
   ui.playerStatus.textContent = 'Розшифровую…';
   ui.video.hidden = true;
   ui.photo.hidden = true;
+  ui.fileView.hidden = true;
+  ui.playerSave.disabled = true;
   ui.player.showModal();
 
   try {
@@ -509,31 +561,77 @@ async function play(item) {
       if (token !== state.playToken) return;
       if (item.chunks > 2) ui.playerStatus.textContent = `Розшифровую… ${Math.round(((i + 1) / item.chunks) * 100)}%`;
     }
-    state.playerUrl = URL.createObjectURL(new Blob(parts, { type: item.type }));
+    state.playerBlob = new Blob(parts, { type: item.type });
+    state.playerItem = item;
+    state.playerUrl = URL.createObjectURL(state.playerBlob);
     ui.playerStatus.textContent = '';
+    ui.playerSave.disabled = false;
     if (isImage(item.type)) {
+      ui.photo.onerror = () => showFileView(item, true);
       ui.photo.src = state.playerUrl;
       ui.photo.hidden = false;
-    } else {
+    } else if (isVideo(item.type)) {
+      ui.video.onerror = () => showFileView(item, true);
       ui.video.src = state.playerUrl;
       ui.video.hidden = false;
       ui.video.play().catch(() => {});
+    } else {
+      showFileView(item, false);
     }
   } catch {
     if (token === state.playToken) ui.playerStatus.textContent = 'Не вдалося відкрити файл.';
   }
 }
 
+function showFileView(item, failed) {
+  if (!ui.player.open) return;
+  ui.photo.hidden = true;
+  ui.video.hidden = true;
+  ui.fileViewText.textContent = failed
+    ? 'Цей формат не відкривається тут. Збережіть файл на пристрій, щоб переглянути його.'
+    : `${item.name} · ${formatBytes(item.size)}`;
+  ui.fileView.hidden = false;
+}
+
+// Share sheet lets iOS save photos/videos straight to the gallery; otherwise download.
+// Called synchronously from a click so the browser keeps the user gesture.
+function saveCurrent() {
+  const { playerBlob: blob, playerItem: item, playerUrl: url } = state;
+  if (!blob || !item) return;
+  const file = new File([blob], item.name, { type: item.type });
+  const download = () => {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = item.name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+  };
+  if (navigator.canShare?.({ files: [file] })) {
+    navigator.share({ files: [file] }).catch((err) => {
+      if (err?.name !== 'AbortError') download();
+    });
+  } else {
+    download();
+  }
+}
+
 function closePlayer() {
   state.playToken += 1;
   ui.video.pause();
+  ui.video.onerror = null;
   ui.video.removeAttribute('src');
   ui.video.load();
   ui.video.hidden = true;
+  ui.photo.onerror = null;
   ui.photo.removeAttribute('src');
   ui.photo.hidden = true;
+  ui.fileView.hidden = true;
+  ui.playerSave.disabled = true;
   if (state.playerUrl) URL.revokeObjectURL(state.playerUrl);
   state.playerUrl = null;
+  state.playerBlob = null;
+  state.playerItem = null;
   if (ui.player.open) ui.player.close();
 }
 
@@ -560,7 +658,17 @@ function remove(item) {
 function bindEvents() {
   ui.authForm.addEventListener('submit', onAuthSubmit);
   ui.lockBtn.addEventListener('click', lock);
-  ui.fileInput.addEventListener('change', () => upload([...ui.fileInput.files]));
+  // The system picker hides the page; picking can take longer than the auto-lock delay.
+  ui.inputs.forEach((input) => {
+    input.addEventListener('click', () => { state.picking = true; });
+    input.addEventListener('cancel', () => { state.picking = false; });
+    input.addEventListener('change', () => {
+      state.picking = false;
+      upload([...input.files]);
+    });
+  });
+  ui.playerSave.addEventListener('click', saveCurrent);
+  ui.fileViewSave.addEventListener('click', saveCurrent);
   ui.playerClose.addEventListener('click', closePlayer);
   ui.player.addEventListener('cancel', (e) => { e.preventDefault(); closePlayer(); });
 
@@ -569,7 +677,11 @@ function bindEvents() {
     if (document.hidden) {
       state.hiddenAt = Date.now();
       ui.video.pause();
-    } else if (state.key && !state.busy && Date.now() - state.hiddenAt > AUTO_LOCK_MS) {
+      return;
+    }
+    const wasPicking = state.picking;
+    state.picking = false;
+    if (state.key && !state.busy && !wasPicking && Date.now() - state.hiddenAt > AUTO_LOCK_MS) {
       lock();
     }
   });
