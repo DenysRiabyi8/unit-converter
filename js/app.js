@@ -102,13 +102,13 @@ const ICON_TRASH = 'M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2
 function showAuth(mode) {
   state.mode = mode;
   const setup = mode === 'setup';
-  ui.authTitle.textContent = setup ? 'Створіть пароль' : 'Сейф';
+  ui.authTitle.textContent = setup ? 'Створіть пароль' : 'Конвертер';
   ui.authHint.textContent = setup
     ? `Щонайменше ${MIN_PASSWORD} символів. Пароль неможливо відновити: якщо ви його забудете, відео буде втрачено.`
-    : 'Введіть пароль, щоб відкрити сейф.';
+    : 'Введіть пароль.';
   ui.pw2Field.hidden = !setup;
   ui.pw.autocomplete = setup ? 'new-password' : 'current-password';
-  ui.authSubmit.querySelector('.label').textContent = setup ? 'Створити сейф' : 'Відкрити';
+  ui.authSubmit.querySelector('.label').textContent = setup ? 'Зберегти пароль' : 'Відкрити';
   ui.pw.value = '';
   ui.pw2.value = '';
   ui.authError.textContent = '';
