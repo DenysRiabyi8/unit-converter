@@ -65,6 +65,10 @@ export async function putChunk(id, i, { iv, ct }) {
   return committed(s.transaction);
 }
 
+export async function listChunkKeys() {
+  return result((await store('chunks')).getAllKeys());
+}
+
 export async function getChunk(id, i) {
   return result((await store('chunks')).get([id, i]));
 }

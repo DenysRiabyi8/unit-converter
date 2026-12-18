@@ -210,10 +210,59 @@ function releaseThumbs() {
   state.thumbUrls = [];
 }
 
+// An upload interrupted by a crash leaves chunks without a meta record.
+// Rebuild a list entry for them so whatever was saved can still be opened.
+async function recoverOrphans(key, records) {
+  const known = new Set(records.map((r) => r.id));
+  const found = new Map();
+  for (const [id, i] of await db.listChunkKeys()) {
+    if (known.has(id)) continue;
+    if (!found.has(id)) found.set(id, new Set());
+    found.get(id).add(i);
+  }
+
+  let recovered = 0;
+  for (const [id, indexes] of found) {
+    let chunks = 0;
+    while (indexes.has(chunks)) chunks += 1;
+    if (!chunks) continue;
+    try {
+      let size = 0;
+      let type = 'video/mp4';
+      for (let i = 0; i < chunks; i += 1) {
+        const record = await db.getChunk(id, i);
+        if (i === 0) {
+          const head = new Uint8Array(await decrypt(key, record)).subarray(4, 12);
+          if (td.decode(head) === 'ftypqt  ') type = 'video/quicktime';
+        }
+        size += record.ct.byteLength - 16;
+      }
+      const info = {
+        name: 'Відновлене відео',
+        type,
+        size,
+        duration: 0,
+        chunks,
+        addedAt: Date.now(),
+        recovered: true,
+      };
+      await db.putMeta({ id, info: await encrypt(key, te.encode(JSON.stringify(info))), thumb: null });
+      recovered += 1;
+    } catch {
+      // Not decryptable with this key: leave it untouched.
+    }
+  }
+  return recovered;
+}
+
 async function loadItems() {
   const key = state.key;
   if (!key) return;
-  const records = await db.listMeta();
+  let records = await db.listMeta();
+  if (!state.busy && await recoverOrphans(key, records)) {
+    records = await db.listMeta();
+    toast('Знайдено недозаписане відео. Воно може відтворитися лише частково або не відтворитися.', 7000);
+  }
   const items = [];
   for (const record of records) {
     try {
