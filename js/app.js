@@ -1,7 +1,8 @@
 import { deriveKey, encrypt, decrypt, randomBytes } from './crypto.js';
 import * as db from './db.js';
 
-const CHUNK_SIZE = 8 * 1024 * 1024;
+// Small chunks keep peak memory low on phones (iOS kills pages that use too much RAM).
+const CHUNK_SIZE = 4 * 1024 * 1024;
 const CHECK_TEXT = 'vault-ok';
 const MIN_PASSWORD = 6;
 const AUTO_LOCK_MS = 60_000;
@@ -309,7 +310,7 @@ function readVideoInfo(file) {
     const v = document.createElement('video');
     v.muted = true;
     v.playsInline = true;
-    v.preload = 'auto';
+    v.preload = 'metadata';
     let duration = 0;
     let finished = false;
     const finish = (thumb) => {
@@ -454,7 +455,8 @@ async function play(item) {
     for (let i = 0; i < item.chunks; i += 1) {
       const record = await db.getChunk(item.id, i);
       if (!record) throw new Error('Missing chunk');
-      parts.push(await decrypt(key, record));
+      // Wrap each chunk in its own Blob so the raw buffer can be freed right away.
+      parts.push(new Blob([await decrypt(key, record)]));
       if (token !== state.playToken) return;
       if (item.chunks > 2) ui.playerStatus.textContent = `Розшифровую… ${Math.round(((i + 1) / item.chunks) * 100)}%`;
     }

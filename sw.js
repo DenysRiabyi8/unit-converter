@@ -1,6 +1,6 @@
 // Caches the app shell so the vault opens offline. Video data never passes through here.
 
-const CACHE = 'vault-shell-v3';
+const CACHE = 'vault-shell-v4';
 const ASSETS = [
   './',
   'index.html',
